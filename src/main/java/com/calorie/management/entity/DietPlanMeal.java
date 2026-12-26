@@ -2,6 +2,8 @@ package com.calorie.management.entity;
 import com.calorie.management.enums.MealTypeEnum;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -29,6 +31,7 @@ public class DietPlanMeal {
     private DietPlan dietPlan;
 
     @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
     @Column(name = "meal_type", nullable = false)
     private MealTypeEnum mealType;
 

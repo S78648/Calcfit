@@ -17,6 +17,7 @@ public interface DailyFoodLogRepository extends JpaRepository<DailyFoodLog, Long
     @Query("""
             SELECT l FROM DailyFoodLog l
             LEFT JOIN FETCH l.foodItem
+            LEFT JOIN FETCH l.recipe
             LEFT JOIN FETCH l.nutritionProfile
             WHERE l.user.id = :userId
               AND l.date = :date
@@ -30,6 +31,7 @@ public interface DailyFoodLogRepository extends JpaRepository<DailyFoodLog, Long
     @Query("""
             SELECT l FROM DailyFoodLog l
             LEFT JOIN FETCH l.foodItem
+            LEFT JOIN FETCH l.recipe
             LEFT JOIN FETCH l.nutritionProfile np
             LEFT JOIN FETCH np.macros
             WHERE l.id = :id

@@ -12,6 +12,7 @@ import com.calorie.management.repository.UserProfileRepository;
 import com.calorie.management.repository.UserRepository;
 import com.calorie.management.repository.UserTargetRepository;
 import com.calorie.management.service.TargetCalculationService;
+import com.calorie.management.service.TargetHistoryService;
 import com.calorie.management.service.UserProfileService;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +45,9 @@ class UserProfileServiceTest {
 
     @Mock
     private TargetCalculationService targetCalculationService;
+
+    @Mock
+    private TargetHistoryService targetHistoryService;
 
     @InjectMocks
     private UserProfileService userProfileService;
