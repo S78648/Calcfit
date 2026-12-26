@@ -11,6 +11,7 @@ public record FoodLogResponse(
         Long id,
         LocalDate date,
         MealTypeEnum mealType,
+        boolean isQuickAdd,
         UUID foodItemId,
         String foodName,
         BigDecimal quantity,

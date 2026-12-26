@@ -53,13 +53,19 @@ public class DailyFoodLog {
     )
     private Recipe recipe;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(
             name = "nutrition_profile_id",
-            nullable = false,
             foreignKey = @ForeignKey(name = "fk_daily_logs_nutrition")
     )
     private NutritionProfile nutritionProfile;
+
+    @Column(name = "is_quick_add", nullable = false)
+    @Builder.Default
+    private Boolean isQuickAdd = false;
+
+    @Column(name = "custom_name")
+    private String customName;
 
     @Column(nullable = false, precision = 10, scale = 2)
     private BigDecimal quantity;
