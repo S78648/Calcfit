@@ -1,6 +1,9 @@
 package com.calorie.management.entity;
+import com.calorie.management.enums.MealTypeEnum;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -22,6 +25,11 @@ public class DailyFoodLog {
 
     @Column(nullable = false)
     private LocalDate date;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "meal_type", nullable = false)
+    private MealTypeEnum mealType;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(
@@ -72,6 +80,7 @@ public class DailyFoodLog {
     @Column(name = "fiber_g", nullable = false, precision = 10, scale = 2)
     private BigDecimal fiberG;
 
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "nutrition_snapshot", columnDefinition = "jsonb", nullable = false)
     private String nutritionSnapshot;
 
