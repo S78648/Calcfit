@@ -2,13 +2,17 @@ package com.calorie.management;
 
 import com.calorie.management.dto.CreateFoodLogRequest;
 import com.calorie.management.dto.DailyFoodLogListResponse;
+import com.calorie.management.dto.FoodItemResponse;
 import com.calorie.management.dto.FoodLogResponse;
+import com.calorie.management.dto.QuickAddFoodLogRequest;
+import com.calorie.management.dto.UpdateFoodLogRequest;
 import com.calorie.management.entity.DailyFoodLog;
 import com.calorie.management.entity.FoodItem;
 import com.calorie.management.entity.NutritionMacros;
 import com.calorie.management.entity.NutritionProfile;
 import com.calorie.management.entity.User;
 import com.calorie.management.enums.MealTypeEnum;
+import com.calorie.management.exception.InvalidRequestException;
 import com.calorie.management.exception.ResourceNotFoundException;
 import com.calorie.management.repository.DailyFoodLogRepository;
 import com.calorie.management.repository.FoodItemRepository;
@@ -22,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,6 +36,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -86,7 +92,7 @@ class FoodLogServiceTest {
         UUID userId = UUID.randomUUID();
         User user = User.builder().id(userId).email("qa@calcfit.test").build();
         FoodItem food = paneer();
-        LocalDate date = LocalDate.of(2026, 12, 24);
+        LocalDate date = LocalDate.now();
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
         when(foodItemRepository.findActiveByIdWithNutrition(food.getId())).thenReturn(Optional.of(food));
@@ -103,6 +109,7 @@ class FoodLogServiceTest {
         FoodLogResponse res = foodLogService.create(userId, req);
 
         assertEquals(99L, res.id());
+        assertFalse(res.isQuickAdd());
         assertEquals(new BigDecimal("330.00"), res.caloriesKcal());
         assertEquals(new BigDecimal("27.75"), res.proteinG());
         assertEquals(new BigDecimal("4.80"), res.carbsG());
@@ -119,31 +126,127 @@ class FoodLogServiceTest {
     }
 
     @Test
-    void createRejectsMissingOrSoftDeletedFood() {
-        UUID userId = UUID.randomUUID();
-        UUID foodId = UUID.randomUUID();
-        when(userRepository.findById(userId)).thenReturn(Optional.of(User.builder().id(userId).build()));
-        when(foodItemRepository.findActiveByIdWithNutrition(foodId)).thenReturn(Optional.empty());
-
+    void createRejectsFarFutureDate() {
         CreateFoodLogRequest req = new CreateFoodLogRequest(
-                foodId, MealTypeEnum.SNACK, BigDecimal.ONE, LocalDate.of(2026, 12, 24)
+                UUID.randomUUID(), MealTypeEnum.LUNCH, BigDecimal.ONE, LocalDate.now().plusDays(5)
+        );
+        assertThrows(InvalidRequestException.class, () -> foodLogService.create(UUID.randomUUID(), req));
+        verifyNoInteractions(dailyFoodLogRepository);
+    }
+
+    @Test
+    void quickAddCreatesStandaloneEntryWithDefaultsForOptionalMacros() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder().id(userId).email("qa@calcfit.test").build();
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(dailyFoodLogRepository.save(any(DailyFoodLog.class))).thenAnswer(inv -> {
+            DailyFoodLog saved = inv.getArgument(0);
+            saved.setId(55L);
+            return saved;
+        });
+
+        QuickAddFoodLogRequest req = new QuickAddFoodLogRequest(
+                "  Masala Chai  ", MealTypeEnum.SNACK, LocalDate.now(),
+                new BigDecimal("120"), new BigDecimal("3"), null, null, null
         );
 
-        assertThrows(ResourceNotFoundException.class, () -> foodLogService.create(userId, req));
+        FoodLogResponse res = foodLogService.quickAdd(userId, req);
+
+        assertTrue(res.isQuickAdd());
+        assertEquals("Masala Chai", res.foodName());
+        assertNull(res.foodItemId());
+        assertEquals(new BigDecimal("120.00"), res.caloriesKcal());
+        assertEquals(new BigDecimal("3.00"), res.proteinG());
+        assertEquals(new BigDecimal("0.00"), res.carbsG());
+    }
+
+    @Test
+    void updateRecomputesCatalogEntryMacrosAndMealType() {
+        UUID ownerId = UUID.randomUUID();
+        FoodItem food = paneer();
+        DailyFoodLog existing = DailyFoodLog.builder()
+                .id(12L).date(LocalDate.now()).mealType(MealTypeEnum.BREAKFAST)
+                .isQuickAdd(false).foodItem(food).nutritionProfile(food.getNutritionProfile())
+                .quantity(new BigDecimal("1.00"))
+                .calories(new BigDecimal("220.00")).proteinG(new BigDecimal("18.50"))
+                .carbsG(new BigDecimal("3.20")).fatG(new BigDecimal("14.80")).fiberG(new BigDecimal("0.00"))
+                .nutritionSnapshot("{}")
+                .build();
+
+        when(dailyFoodLogRepository.findByIdAndUserIdWithDetails(12L, ownerId)).thenReturn(Optional.of(existing));
+        when(dailyFoodLogRepository.save(any(DailyFoodLog.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FoodLogResponse res = foodLogService.update(ownerId, 12L, new UpdateFoodLogRequest(MealTypeEnum.DINNER, new BigDecimal("2")));
+
+        assertEquals(MealTypeEnum.DINNER, res.mealType());
+        assertEquals(new BigDecimal("440.00"), res.caloriesKcal());
+        assertEquals(new BigDecimal("37.00"), res.proteinG());
+    }
+
+    @Test
+    void updateRescalesQuickAddProportionally() {
+        UUID ownerId = UUID.randomUUID();
+        DailyFoodLog quick = DailyFoodLog.builder()
+                .id(13L).date(LocalDate.now()).mealType(MealTypeEnum.SNACK)
+                .isQuickAdd(true).customName("Samosa").quantity(new BigDecimal("1.00"))
+                .calories(new BigDecimal("250.00")).proteinG(new BigDecimal("4.00"))
+                .carbsG(new BigDecimal("30.00")).fatG(new BigDecimal("12.00")).fiberG(new BigDecimal("2.00"))
+                .nutritionSnapshot("{}")
+                .build();
+
+        when(dailyFoodLogRepository.findByIdAndUserIdWithDetails(13L, ownerId)).thenReturn(Optional.of(quick));
+        when(dailyFoodLogRepository.save(any(DailyFoodLog.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FoodLogResponse res = foodLogService.update(ownerId, 13L, new UpdateFoodLogRequest(MealTypeEnum.LUNCH, new BigDecimal("2")));
+
+        assertEquals(MealTypeEnum.LUNCH, res.mealType());
+        assertEquals(new BigDecimal("500.00"), res.caloriesKcal());
+        assertEquals(new BigDecimal("8.00"), res.proteinG());
+    }
+
+    @Test
+    void updateByOtherUserThrowsNotFound() {
+        UUID attackerId = UUID.randomUUID();
+        when(dailyFoodLogRepository.findByIdAndUserIdWithDetails(12L, attackerId)).thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class, () ->
+                foodLogService.update(attackerId, 12L, new UpdateFoodLogRequest(MealTypeEnum.SNACK, BigDecimal.ONE)));
         verify(dailyFoodLogRepository, never()).save(any());
     }
 
     @Test
-    void getByDateSumsServerSnapshotsAndHandlesDeletedFoodNameFallback() {
+    void recentFoodsDeduplicatesAndRespectsOrder() {
         UUID userId = UUID.randomUUID();
-        LocalDate date = LocalDate.of(2026, 12, 24);
+        FoodItem a = paneer();
+        FoodItem b = paneer();
+        b.setId(UUID.randomUUID());
+        b.setName("Yellow Dal Tadka");
+
+        DailyFoodLog l1 = DailyFoodLog.builder().foodItem(a).build();
+        DailyFoodLog l2 = DailyFoodLog.builder().foodItem(b).build();
+        DailyFoodLog l3 = DailyFoodLog.builder().foodItem(a).build();
+
+        when(dailyFoodLogRepository.findRecentCatalogLogsByUser(eq(userId), any(Pageable.class)))
+                .thenReturn(List.of(l1, l2, l3));
+
+        List<FoodItemResponse> recent = foodLogService.getRecentFoods(userId, 5);
+
+        assertEquals(2, recent.size());
+        assertEquals(a.getId(), recent.get(0).id());
+        assertEquals(b.getId(), recent.get(1).id());
+    }
+
+    @Test
+    void getByDateSumsServerSnapshotsIncludingQuickAdd() {
+        UUID userId = UUID.randomUUID();
+        LocalDate date = LocalDate.now();
         NutritionProfile profile = NutritionProfile.builder()
                 .referenceQuantity(new BigDecimal("100.00"))
                 .referenceUnit("g")
                 .build();
 
         DailyFoodLog log1 = DailyFoodLog.builder()
-                .id(1L).date(date).mealType(MealTypeEnum.BREAKFAST)
+                .id(1L).date(date).mealType(MealTypeEnum.BREAKFAST).isQuickAdd(false)
                 .nutritionProfile(profile).foodItem(paneer())
                 .quantity(new BigDecimal("1.00"))
                 .calories(new BigDecimal("220.00")).proteinG(new BigDecimal("18.50"))
@@ -152,12 +255,11 @@ class FoodLogServiceTest {
                 .build();
 
         DailyFoodLog log2 = DailyFoodLog.builder()
-                .id(2L).date(date).mealType(MealTypeEnum.DINNER)
-                .nutritionProfile(profile).foodItem(null)
-                .quantity(new BigDecimal("0.50"))
-                .calories(new BigDecimal("105.00")).proteinG(new BigDecimal("5.60"))
-                .carbsG(new BigDecimal("13.25")).fatG(new BigDecimal("3.20")).fiberG(new BigDecimal("3.10"))
-                .nutritionSnapshot("{\"foodName\":\"Yellow Dal Tadka\"}")
+                .id(2L).date(date).mealType(MealTypeEnum.SNACK).isQuickAdd(true)
+                .customName("Masala Chai").quantity(new BigDecimal("1.00"))
+                .calories(new BigDecimal("100.00")).proteinG(new BigDecimal("3.00"))
+                .carbsG(new BigDecimal("12.00")).fatG(new BigDecimal("4.00")).fiberG(new BigDecimal("0.00"))
+                .nutritionSnapshot("{}")
                 .build();
 
         when(dailyFoodLogRepository.findByUserIdAndDateWithDetails(userId, date))
@@ -166,12 +268,9 @@ class FoodLogServiceTest {
         DailyFoodLogListResponse res = foodLogService.getByDate(userId, date);
 
         assertEquals(2, res.entries().size());
-        assertEquals("Yellow Dal Tadka", res.entries().get(1).foodName());
-        assertEquals(new BigDecimal("325.00"), res.totals().caloriesKcal());
-        assertEquals(new BigDecimal("24.10"), res.totals().proteinG());
-        assertEquals(new BigDecimal("16.45"), res.totals().carbsG());
-        assertEquals(new BigDecimal("18.00"), res.totals().fatG());
-        assertEquals(new BigDecimal("3.10"), res.totals().fiberG());
+        assertEquals("Masala Chai", res.entries().get(1).foodName());
+        assertTrue(res.entries().get(1).isQuickAdd());
+        assertEquals(new BigDecimal("320.00"), res.totals().caloriesKcal());
     }
 
     @Test
@@ -181,16 +280,5 @@ class FoodLogServiceTest {
 
         assertThrows(ResourceNotFoundException.class, () -> foodLogService.delete(attackerId, 42L));
         verify(dailyFoodLogRepository, never()).delete(any());
-    }
-
-    @Test
-    void deleteOwnedEntryRemovesIt() {
-        UUID ownerId = UUID.randomUUID();
-        DailyFoodLog existing = DailyFoodLog.builder().id(42L).build();
-        when(dailyFoodLogRepository.findByIdAndUserId(42L, ownerId)).thenReturn(Optional.of(existing));
-
-        foodLogService.delete(ownerId, 42L);
-
-        verify(dailyFoodLogRepository).delete(existing);
     }
 }

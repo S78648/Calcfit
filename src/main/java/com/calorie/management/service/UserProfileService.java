@@ -106,7 +106,8 @@ public class UserProfileService {
         return new UserResponse(
                 user.getId(),
                 profile.getFullName(),
-                user.getEmail()
+                user.getEmail(),
+                user.getCreatedAt()
         );
     }
 

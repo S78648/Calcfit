@@ -3,12 +3,16 @@ package com.calorie.management.service;
 import com.calorie.management.dto.CreateFoodLogRequest;
 import com.calorie.management.dto.DailyFoodLogListResponse;
 import com.calorie.management.dto.DailyFoodLogListResponse.MacroTotals;
+import com.calorie.management.dto.FoodItemResponse;
 import com.calorie.management.dto.FoodLogResponse;
+import com.calorie.management.dto.QuickAddFoodLogRequest;
+import com.calorie.management.dto.UpdateFoodLogRequest;
 import com.calorie.management.entity.DailyFoodLog;
 import com.calorie.management.entity.FoodItem;
 import com.calorie.management.entity.NutritionMacros;
 import com.calorie.management.entity.NutritionProfile;
 import com.calorie.management.entity.User;
+import com.calorie.management.exception.InvalidRequestException;
 import com.calorie.management.exception.ResourceNotFoundException;
 import com.calorie.management.repository.DailyFoodLogRepository;
 import com.calorie.management.repository.FoodItemRepository;
@@ -16,6 +20,7 @@ import com.calorie.management.repository.UserRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,6 +37,9 @@ import java.util.UUID;
 public class FoodLogService {
 
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+    private static final BigDecimal ONE = BigDecimal.ONE.setScale(2, RoundingMode.HALF_UP);
+    public static final int DEFAULT_RECENT_LIMIT = 8;
+    public static final int MAX_RECENT_LIMIT = 20;
 
     private final DailyFoodLogRepository dailyFoodLogRepository;
     private final FoodItemRepository foodItemRepository;
@@ -69,8 +77,33 @@ public class FoodLogService {
         return new DailyFoodLogListResponse(date, totals, entries);
     }
 
+    @Transactional(readOnly = true)
+    public List<FoodItemResponse> getRecentFoods(UUID userId, Integer limit) {
+        int resolved = limit == null ? DEFAULT_RECENT_LIMIT : limit;
+        if (resolved < 1 || resolved > MAX_RECENT_LIMIT) {
+            throw new InvalidRequestException("limit: must be between 1 and " + MAX_RECENT_LIMIT);
+        }
+
+        // Over-fetch recent log rows so deduplication still yields up to `resolved` distinct foods.
+        List<DailyFoodLog> recentLogs = dailyFoodLogRepository.findRecentCatalogLogsByUser(
+                userId, PageRequest.of(0, Math.min(resolved * 5, 100))
+        );
+
+        Map<UUID, FoodItemResponse> unique = new LinkedHashMap<>();
+        for (DailyFoodLog log : recentLogs) {
+            FoodItem food = log.getFoodItem();
+            if (food != null && !unique.containsKey(food.getId())) {
+                unique.put(food.getId(), FoodItemService.toResponse(food));
+                if (unique.size() >= resolved) break;
+            }
+        }
+        return List.copyOf(unique.values());
+    }
+
     @Transactional
     public FoodLogResponse create(UUID userId, CreateFoodLogRequest request) {
+        rejectFarFutureDate(request.date());
+
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
@@ -87,12 +120,16 @@ public class FoodLogService {
         BigDecimal fat = multiply(macros.getFatG(), qty);
         BigDecimal fiber = multiply(macros.getFiberG(), qty);
 
-        String snapshot = buildSnapshot(food, profile, qty, calories, protein, carbs, fat, fiber);
+        String snapshot = buildSnapshot(
+                food.getName(), food.getServingSize(), profile.getReferenceQuantity(), profile.getReferenceUnit(),
+                qty, calories, protein, carbs, fat, fiber
+        );
 
         DailyFoodLog log = DailyFoodLog.builder()
                 .user(user)
                 .date(request.date())
                 .mealType(request.mealType())
+                .isQuickAdd(false)
                 .foodItem(food)
                 .nutritionProfile(profile)
                 .quantity(qty)
@@ -104,8 +141,96 @@ public class FoodLogService {
                 .nutritionSnapshot(snapshot)
                 .build();
 
-        DailyFoodLog saved = dailyFoodLogRepository.save(log);
-        return toResponse(saved);
+        return toResponse(dailyFoodLogRepository.save(log));
+    }
+
+    @Transactional
+    public FoodLogResponse quickAdd(UUID userId, QuickAddFoodLogRequest request) {
+        rejectFarFutureDate(request.date());
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        String cleanName = request.name().trim();
+        BigDecimal calories = scale(request.caloriesKcal());
+        BigDecimal protein = scale(request.proteinG() != null ? request.proteinG() : ZERO);
+        BigDecimal carbs = scale(request.carbsG() != null ? request.carbsG() : ZERO);
+        BigDecimal fat = scale(request.fatG() != null ? request.fatG() : ZERO);
+        BigDecimal fiber = scale(request.fiberG() != null ? request.fiberG() : ZERO);
+
+        String snapshot = buildSnapshot(
+                cleanName, null, null, "serving",
+                ONE, calories, protein, carbs, fat, fiber
+        );
+
+        DailyFoodLog log = DailyFoodLog.builder()
+                .user(user)
+                .date(request.date())
+                .mealType(request.mealType())
+                .isQuickAdd(true)
+                .customName(cleanName)
+                .quantity(ONE)
+                .calories(calories)
+                .proteinG(protein)
+                .carbsG(carbs)
+                .fatG(fat)
+                .fiberG(fiber)
+                .nutritionSnapshot(snapshot)
+                .build();
+
+        return toResponse(dailyFoodLogRepository.save(log));
+    }
+
+    @Transactional
+    public FoodLogResponse update(UUID userId, Long logId, UpdateFoodLogRequest request) {
+        DailyFoodLog log = dailyFoodLogRepository.findByIdAndUserIdWithDetails(logId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Food log entry not found"));
+
+        BigDecimal newQty = scale(request.quantity());
+        BigDecimal oldQty = log.getQuantity();
+
+        BigDecimal calories;
+        BigDecimal protein;
+        BigDecimal carbs;
+        BigDecimal fat;
+        BigDecimal fiber;
+
+        if (Boolean.TRUE.equals(log.getIsQuickAdd()) || log.getNutritionProfile() == null) {
+            // Rescale proportionally from the existing snapshot.
+            calories = rescale(log.getCalories(), oldQty, newQty);
+            protein = rescale(log.getProteinG(), oldQty, newQty);
+            carbs = rescale(log.getCarbsG(), oldQty, newQty);
+            fat = rescale(log.getFatG(), oldQty, newQty);
+            fiber = rescale(log.getFiberG(), oldQty, newQty);
+        } else {
+            NutritionMacros macros = log.getNutritionProfile().getMacros();
+            calories = multiply(macros.getCaloriesKcal(), newQty);
+            protein = multiply(macros.getProteinG(), newQty);
+            carbs = multiply(macros.getCarbsG(), newQty);
+            fat = multiply(macros.getFatG(), newQty);
+            fiber = multiply(macros.getFiberG(), newQty);
+        }
+
+        NutritionProfile profile = log.getNutritionProfile();
+        FoodItem food = log.getFoodItem();
+        String foodName = resolveFoodName(log);
+
+        log.setMealType(request.mealType());
+        log.setQuantity(newQty);
+        log.setCalories(calories);
+        log.setProteinG(protein);
+        log.setCarbsG(carbs);
+        log.setFatG(fat);
+        log.setFiberG(fiber);
+        log.setNutritionSnapshot(buildSnapshot(
+                foodName,
+                food != null ? food.getServingSize() : null,
+                profile != null ? profile.getReferenceQuantity() : null,
+                profile != null ? profile.getReferenceUnit() : "serving",
+                newQty, calories, protein, carbs, fat, fiber
+        ));
+
+        return toResponse(dailyFoodLogRepository.save(log));
     }
 
     @Transactional
@@ -116,9 +241,18 @@ public class FoodLogService {
         dailyFoodLogRepository.delete(log);
     }
 
+    /** Allow +1 day buffer so UTC servers never reject "today" for users east of UTC (e.g. IST). */
+    static void rejectFarFutureDate(LocalDate date) {
+        if (date.isAfter(LocalDate.now().plusDays(1))) {
+            throw new InvalidRequestException("date: cannot log intake for a future date");
+        }
+    }
+
     private String buildSnapshot(
-            FoodItem food,
-            NutritionProfile profile,
+            String foodName,
+            BigDecimal servingSize,
+            BigDecimal referenceQuantity,
+            String referenceUnit,
             BigDecimal qty,
             BigDecimal calories,
             BigDecimal protein,
@@ -127,10 +261,10 @@ public class FoodLogService {
             BigDecimal fiber
     ) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
-        snapshot.put("foodName", food.getName());
-        snapshot.put("servingSize", food.getServingSize());
-        snapshot.put("referenceQuantity", profile.getReferenceQuantity());
-        snapshot.put("referenceUnit", profile.getReferenceUnit());
+        snapshot.put("foodName", foodName);
+        snapshot.put("servingSize", servingSize);
+        snapshot.put("referenceQuantity", referenceQuantity);
+        snapshot.put("referenceUnit", referenceUnit);
         snapshot.put("quantity", qty);
         snapshot.put("caloriesKcal", calories);
         snapshot.put("proteinG", protein);
@@ -147,15 +281,17 @@ public class FoodLogService {
     private FoodLogResponse toResponse(DailyFoodLog log) {
         NutritionProfile profile = log.getNutritionProfile();
         FoodItem food = log.getFoodItem();
+        boolean quick = Boolean.TRUE.equals(log.getIsQuickAdd());
         return new FoodLogResponse(
                 log.getId(),
                 log.getDate(),
                 log.getMealType(),
+                quick,
                 food != null ? food.getId() : null,
                 resolveFoodName(log),
                 scale(log.getQuantity()),
-                profile.getReferenceQuantity(),
-                profile.getReferenceUnit(),
+                profile != null ? profile.getReferenceQuantity() : null,
+                profile != null ? profile.getReferenceUnit() : "serving",
                 scale(log.getCalories()),
                 scale(log.getProteinG()),
                 scale(log.getCarbsG()),
@@ -166,14 +302,15 @@ public class FoodLogService {
     }
 
     private String resolveFoodName(DailyFoodLog log) {
+        if (Boolean.TRUE.equals(log.getIsQuickAdd()) && log.getCustomName() != null && !log.getCustomName().isBlank()) {
+            return log.getCustomName();
+        }
         if (log.getFoodItem() != null) {
             return log.getFoodItem().getName();
         }
         try {
-            Object name = objectMapper.readTree(log.getNutritionSnapshot()).path("foodName").asText("");
-            if (!name.toString().isBlank()) {
-                return name.toString();
-            }
+            String name = objectMapper.readTree(log.getNutritionSnapshot()).path("foodName").asText("");
+            if (!name.isBlank()) return name;
         } catch (JsonProcessingException ignored) {
             // Fall back below if legacy snapshot JSON lacks foodName.
         }
@@ -182,6 +319,15 @@ public class FoodLogService {
 
     private static BigDecimal multiply(BigDecimal perServing, BigDecimal qty) {
         return perServing.multiply(qty).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal rescale(BigDecimal currentTotal, BigDecimal oldQty, BigDecimal newQty) {
+        if (oldQty == null || oldQty.compareTo(BigDecimal.ZERO) <= 0) {
+            return scale(currentTotal);
+        }
+        return currentTotal
+                .multiply(newQty)
+                .divide(oldQty, 2, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal scale(BigDecimal value) {
