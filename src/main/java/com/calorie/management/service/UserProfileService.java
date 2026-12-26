@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Service
@@ -26,6 +27,7 @@ public class UserProfileService {
     private final UserProfileRepository userProfileRepository;
     private final UserTargetRepository userTargetRepository;
     private final TargetCalculationService targetCalculationService;
+    private final TargetHistoryService targetHistoryService;
 
 
     @Transactional
@@ -208,7 +210,11 @@ public class UserProfileService {
 
         targetCalculationService.calculate(profile, target);
 
-        return userTargetRepository.save(target);
+        UserTarget saved = userTargetRepository.save(target);
+        if (profile.getUser() != null) {
+            targetHistoryService.snapshot(profile.getUser(), saved, LocalDate.now());
+        }
+        return saved;
     }
 
     private void applyRequest(

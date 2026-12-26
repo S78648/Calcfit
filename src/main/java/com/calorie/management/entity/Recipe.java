@@ -1,11 +1,14 @@
 package com.calorie.management.entity;
+
+import com.calorie.management.enums.MealTypeEnum;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 import java.util.Set;
 import java.util.UUID;
-
 
 @Entity
 @Table(name = "recipes")
@@ -30,6 +33,26 @@ public class Recipe {
 
     @Column(nullable = false)
     private String name;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+    @Column(name = "meal_type")
+    private MealTypeEnum mealType;
+
+    @Column(name = "prep_time_minutes")
+    private Integer prepTimeMinutes;
+
+    @Column(name = "cook_time_minutes")
+    private Integer cookTimeMinutes;
+
+    @Column(name = "servings")
+    private Integer servings;
+
+    @Column(name = "difficulty", length = 20)
+    private String difficulty;
+
+    @Column(name = "dietary_tags", length = 500)
+    private String dietaryTags;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(
@@ -63,4 +86,3 @@ public class Recipe {
         this.createdAt = LocalDateTime.now();
     }
 }
-

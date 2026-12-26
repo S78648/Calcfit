@@ -7,6 +7,7 @@ import com.calorie.management.dto.FoodItemResponse;
 import com.calorie.management.dto.FoodLogResponse;
 import com.calorie.management.dto.QuickAddFoodLogRequest;
 import com.calorie.management.dto.UpdateFoodLogRequest;
+import com.calorie.management.dto.UserTargetResponse;
 import com.calorie.management.entity.DailyFoodLog;
 import com.calorie.management.entity.FoodItem;
 import com.calorie.management.entity.NutritionMacros;
@@ -44,6 +45,7 @@ public class FoodLogService {
     private final DailyFoodLogRepository dailyFoodLogRepository;
     private final FoodItemRepository foodItemRepository;
     private final UserRepository userRepository;
+    private final TargetHistoryService targetHistoryService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -74,7 +76,8 @@ public class FoodLogService {
                 scale(fat),
                 scale(fiber)
         );
-        return new DailyFoodLogListResponse(date, totals, entries);
+        UserTargetResponse dailyTarget = targetHistoryService.resolveForDate(userId, date);
+        return new DailyFoodLogListResponse(date, totals, dailyTarget, entries);
     }
 
     @Transactional(readOnly = true)
@@ -307,6 +310,9 @@ public class FoodLogService {
         }
         if (log.getFoodItem() != null) {
             return log.getFoodItem().getName();
+        }
+        if (log.getRecipe() != null) {
+            return log.getRecipe().getName();
         }
         try {
             String name = objectMapper.readTree(log.getNutritionSnapshot()).path("foodName").asText("");

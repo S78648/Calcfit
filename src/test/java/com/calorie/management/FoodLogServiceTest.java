@@ -18,6 +18,7 @@ import com.calorie.management.repository.DailyFoodLogRepository;
 import com.calorie.management.repository.FoodItemRepository;
 import com.calorie.management.repository.UserRepository;
 import com.calorie.management.service.FoodLogService;
+import com.calorie.management.service.TargetHistoryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,6 +52,9 @@ class FoodLogServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private TargetHistoryService targetHistoryService;
+
     private ObjectMapper objectMapper;
     private FoodLogService foodLogService;
 
@@ -61,6 +65,7 @@ class FoodLogServiceTest {
                 dailyFoodLogRepository,
                 foodItemRepository,
                 userRepository,
+                targetHistoryService,
                 objectMapper
         );
     }
