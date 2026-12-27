@@ -3,6 +3,7 @@
 
 # Build output
 build/
+bin/
 
 # Maven (if ever used)
 target/
