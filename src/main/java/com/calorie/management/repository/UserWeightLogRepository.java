@@ -17,4 +17,6 @@ public interface UserWeightLogRepository extends JpaRepository<UserWeightLog, Lo
     Optional<UserWeightLog> findFirstByUserIdOrderByDateDesc(UUID userId);
 
     Optional<UserWeightLog> findByIdAndUserId(Long id, UUID userId);
+
+    List<UserWeightLog> findByUserIdOrderByDateAsc(UUID userId);
 }

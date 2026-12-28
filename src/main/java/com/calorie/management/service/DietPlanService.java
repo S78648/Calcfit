@@ -2,6 +2,8 @@ package com.calorie.management.service;
 
 import com.calorie.management.dto.DietPlanResponse;
 import com.calorie.management.dto.DietPlanResponse.DietPlanMealResponse;
+import com.calorie.management.dto.GroceryListResponse;
+import com.calorie.management.dto.GroceryListResponse.GroceryItem;
 import com.calorie.management.dto.MealSwapOptionResponse;
 import com.calorie.management.dto.SwapDietPlanMealRequest;
 import com.calorie.management.dto.UserTargetResponse;
@@ -29,7 +31,9 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -41,9 +45,13 @@ public class DietPlanService {
 
     private static final BigDecimal DEFAULT_TARGET_KCAL = new BigDecimal("2000.00");
     private static final BigDecimal MIN_FOOD_KCAL = new BigDecimal("30.00");
+    private static final BigDecimal HIGH_PROTEIN_MIN_G = new BigDecimal("10.00");
     private static final BigDecimal QUARTER = new BigDecimal("0.25");
     private static final BigDecimal MIN_PORTION = new BigDecimal("0.50");
     private static final BigDecimal MAX_PORTION = new BigDecimal("5.00");
+    private static final Set<String> NON_VEG_KEYWORDS = Set.of(
+            "chicken", "egg", "fish", "mutton", "beef", "pork", "prawn", "shrimp", "tuna", "salmon", "turkey", "lamb"
+    );
 
     private static final List<MealTypeEnum> ORDERED_MEALS = List.of(
             MealTypeEnum.BREAKFAST,
@@ -77,11 +85,17 @@ public class DietPlanService {
     public DietPlanResponse getOrGenerate(UUID userId, LocalDate date) {
         return dietPlanRepository.findByUserIdAndDate(userId, date)
                 .map(this::toResponse)
-                .orElseGet(() -> generatePlan(userId, date, 0));
+                .orElseGet(() -> generatePlan(userId, date, 0, "ALL"));
     }
 
     @Transactional
     public DietPlanResponse regenerate(UUID userId, LocalDate date) {
+        return regenerate(userId, date, "ALL");
+    }
+
+    @Transactional
+    public DietPlanResponse regenerate(UUID userId, LocalDate date, String dietary) {
+        String filter = normalizeDietary(dietary);
         dietPlanRepository.findByUserIdAndDate(userId, date).ifPresent(existing -> {
             List<DietPlanMeal> oldMeals = dietPlanMealRepository.findByDietPlanIdWithFood(existing.getId());
             dietPlanMealRepository.deleteAll(oldMeals);
@@ -89,7 +103,67 @@ public class DietPlanService {
             dietPlanRepository.flush();
         });
         int salt = (int) (System.nanoTime() & 0x7FFFFFFF);
-        return generatePlan(userId, date, salt);
+        return generatePlan(userId, date, salt, filter);
+    }
+
+    @Transactional
+    public GroceryListResponse getGroceryList(UUID userId, LocalDate fromDate, Integer days) {
+        int windowDays = days == null ? 7 : days;
+        if (windowDays < 1 || windowDays > 14) {
+            throw new InvalidRequestException("days: must be between 1 and 14");
+        }
+
+        LocalDate toDate = fromDate.plusDays(windowDays - 1L);
+        Map<UUID, GroceryAcc> agg = new LinkedHashMap<>();
+
+        for (int i = 0; i < windowDays; i++) {
+            LocalDate d = fromDate.plusDays(i);
+            DietPlanResponse plan = getOrGenerate(userId, d);
+            for (DietPlanMealResponse meal : plan.meals()) {
+                if (meal.foodItemId() == null) continue;
+                GroceryAcc acc = agg.computeIfAbsent(
+                        meal.foodItemId(),
+                        id -> new GroceryAcc(id, meal.name(), meal.referenceQuantity(), meal.referenceUnit())
+                );
+                acc.totalServings = acc.totalServings.add(meal.suggestedQuantity());
+                acc.totalCalories = acc.totalCalories.add(meal.caloriesKcal());
+                acc.occurrences++;
+            }
+        }
+
+        List<GroceryItem> items = agg.values().stream()
+                .map(a -> new GroceryItem(
+                        a.foodItemId,
+                        a.name,
+                        scale(a.totalServings),
+                        scale(a.referenceQuantity),
+                        a.referenceUnit,
+                        scale(a.totalServings.multiply(a.referenceQuantity)),
+                        a.occurrences,
+                        scale(a.totalCalories)
+                ))
+                .sorted(Comparator.comparingInt(GroceryItem::occurrences).reversed()
+                        .thenComparing(GroceryItem::name, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+
+        return new GroceryListResponse(fromDate, toDate, windowDays, items.size(), items);
+    }
+
+    private static final class GroceryAcc {
+        final UUID foodItemId;
+        final String name;
+        final BigDecimal referenceQuantity;
+        final String referenceUnit;
+        BigDecimal totalServings = BigDecimal.ZERO;
+        BigDecimal totalCalories = BigDecimal.ZERO;
+        int occurrences = 0;
+
+        GroceryAcc(UUID foodItemId, String name, BigDecimal referenceQuantity, String referenceUnit) {
+            this.foodItemId = foodItemId;
+            this.name = name;
+            this.referenceQuantity = referenceQuantity != null ? referenceQuantity : BigDecimal.ONE;
+            this.referenceUnit = referenceUnit != null ? referenceUnit : "serving";
+        }
     }
 
     @Transactional(readOnly = true)
@@ -152,13 +226,17 @@ public class DietPlanService {
         return toResponse(plan);
     }
 
-    private DietPlanResponse generatePlan(UUID userId, LocalDate date, int salt) {
+    private DietPlanResponse generatePlan(UUID userId, LocalDate date, int salt, String dietaryFilter) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
-        List<FoodItem> pool = loadEligibleFoods();
-        if (pool.isEmpty()) {
+        List<FoodItem> allEligible = loadEligibleFoods();
+        if (allEligible.isEmpty()) {
             throw new InvalidRequestException("No active foods available to generate a diet plan");
+        }
+        List<FoodItem> pool = filterPool(allEligible, dietaryFilter);
+        if (pool.isEmpty()) {
+            pool = allEligible;
         }
 
         BigDecimal dailyTarget = resolveTargetKcal(userId, date);
@@ -194,6 +272,30 @@ public class DietPlanService {
         return foodItemRepository.findActiveWithNutrition(PageRequest.of(0, 50)).stream()
                 .filter(f -> f.getNutritionProfile().getMacros().getCaloriesKcal().compareTo(MIN_FOOD_KCAL) >= 0)
                 .toList();
+    }
+
+    static String normalizeDietary(String raw) {
+        if (raw == null || raw.isBlank()) return "ALL";
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if (!upper.equals("ALL") && !upper.equals("VEG") && !upper.equals("HIGH_PROTEIN")) {
+            throw new InvalidRequestException("dietary: must be ALL, VEG, or HIGH_PROTEIN");
+        }
+        return upper;
+    }
+
+    static List<FoodItem> filterPool(List<FoodItem> pool, String dietary) {
+        return switch (dietary) {
+            case "VEG" -> pool.stream().filter(DietPlanService::isVeg).toList();
+            case "HIGH_PROTEIN" -> pool.stream()
+                    .filter(f -> f.getNutritionProfile().getMacros().getProteinG().compareTo(HIGH_PROTEIN_MIN_G) >= 0)
+                    .toList();
+            default -> pool;
+        };
+    }
+
+    static boolean isVeg(FoodItem food) {
+        String lower = food.getName().toLowerCase(Locale.ROOT);
+        return NON_VEG_KEYWORDS.stream().noneMatch(lower::contains);
     }
 
     private FoodItem pickFood(

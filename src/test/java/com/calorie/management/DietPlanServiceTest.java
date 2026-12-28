@@ -1,6 +1,7 @@
 package com.calorie.management;
 
 import com.calorie.management.dto.DietPlanResponse;
+import com.calorie.management.dto.GroceryListResponse;
 import com.calorie.management.dto.MealSwapOptionResponse;
 import com.calorie.management.dto.SwapDietPlanMealRequest;
 import com.calorie.management.dto.UserTargetResponse;
@@ -12,6 +13,7 @@ import com.calorie.management.entity.NutritionProfile;
 import com.calorie.management.entity.User;
 import com.calorie.management.enums.CreatedByEnum;
 import com.calorie.management.enums.MealTypeEnum;
+import com.calorie.management.exception.InvalidRequestException;
 import com.calorie.management.exception.ResourceNotFoundException;
 import com.calorie.management.repository.DietPlanMealRepository;
 import com.calorie.management.repository.DietPlanRepository;
@@ -156,5 +158,75 @@ class DietPlanServiceTest {
         assertEquals(CreatedByEnum.USER, updated.createdBy());
         assertEquals(newFood.getId(), updated.meals().get(0).foodItemId());
         assertEquals(new BigDecimal("1.50"), updated.meals().get(0).suggestedQuantity());
+    }
+
+    @Test
+    void regenerateWithVegAndHighProteinFiltersRespectCatalogAttributes() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder().id(userId).build();
+        FoodItem chicken = food("Grilled Chicken Breast", "165.00", "31.00");
+        FoodItem egg = food("Boiled Egg", "78.00", "6.30");
+        FoodItem paneer = food("Paneer Bhurji", "295.00", "19.00");
+        FoodItem dal = food("Yellow Dal Tadka", "210.00", "11.20");
+        FoodItem poha = food("Poha", "250.00", "5.80");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(dietPlanRepository.findByUserIdAndDate(eq(userId), any())).thenReturn(Optional.empty());
+        when(foodItemRepository.findActiveWithNutrition(any(Pageable.class)))
+                .thenReturn(List.of(chicken, egg, paneer, dal, poha));
+        when(dietPlanRepository.save(any(DietPlan.class))).thenAnswer(inv -> {
+            DietPlan p = inv.getArgument(0);
+            p.setId(UUID.randomUUID());
+            return p;
+        });
+        when(dietPlanMealRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<DietPlanMeal>> mealsCaptor = org.mockito.ArgumentCaptor.forClass(List.class);
+
+        dietPlanService.regenerate(userId, LocalDate.now(), "VEG");
+        dietPlanService.regenerate(userId, LocalDate.now().plusDays(1), "HIGH_PROTEIN");
+
+        verify(dietPlanMealRepository, times(2)).saveAll(mealsCaptor.capture());
+        List<DietPlanMeal> vegMeals = mealsCaptor.getAllValues().get(0);
+        List<DietPlanMeal> hpMeals = mealsCaptor.getAllValues().get(1);
+
+        assertTrue(vegMeals.stream().noneMatch(m -> {
+            String n = m.getFoodItem().getName().toLowerCase();
+            return n.contains("chicken") || n.contains("egg");
+        }));
+        assertTrue(hpMeals.stream().allMatch(m ->
+                m.getFoodItem().getNutritionProfile().getMacros().getProteinG().compareTo(new BigDecimal("10.00")) >= 0
+        ));
+
+        assertThrows(InvalidRequestException.class,
+                () -> dietPlanService.regenerate(userId, LocalDate.now(), "KETO"));
+    }
+
+    @Test
+    void getGroceryListAggregatesDuplicateFoodsAcrossDays() {
+        UUID userId = UUID.randomUUID();
+        LocalDate start = LocalDate.now();
+        FoodItem dal = food("Yellow Dal Tadka", "210.00", "11.20");
+        DietPlan p1 = DietPlan.builder().id(UUID.randomUUID()).date(start).calorieTarget(new BigDecimal("2000.00"))
+                .createdBy(CreatedByEnum.SYSTEM).build();
+        DietPlan p2 = DietPlan.builder().id(UUID.randomUUID()).date(start.plusDays(1)).calorieTarget(new BigDecimal("2000.00"))
+                .createdBy(CreatedByEnum.SYSTEM).build();
+        DietPlanMeal m1 = DietPlanMeal.builder().id(UUID.randomUUID()).dietPlan(p1)
+                .mealType(MealTypeEnum.LUNCH).foodItem(dal).suggestedQuantity(new BigDecimal("1.50")).build();
+        DietPlanMeal m2 = DietPlanMeal.builder().id(UUID.randomUUID()).dietPlan(p2)
+                .mealType(MealTypeEnum.DINNER).foodItem(dal).suggestedQuantity(new BigDecimal("2.00")).build();
+
+        when(dietPlanRepository.findByUserIdAndDate(userId, start)).thenReturn(Optional.of(p1));
+        when(dietPlanRepository.findByUserIdAndDate(userId, start.plusDays(1))).thenReturn(Optional.of(p2));
+        when(dietPlanMealRepository.findByDietPlanIdWithFood(p1.getId())).thenReturn(new ArrayList<>(List.of(m1)));
+        when(dietPlanMealRepository.findByDietPlanIdWithFood(p2.getId())).thenReturn(new ArrayList<>(List.of(m2)));
+
+        GroceryListResponse res = dietPlanService.getGroceryList(userId, start, 2);
+
+        assertEquals(1, res.totalItems());
+        assertEquals(2, res.items().get(0).occurrences());
+        assertEquals(new BigDecimal("3.50"), res.items().get(0).totalServings());
+        assertEquals(new BigDecimal("735.00"), res.items().get(0).totalCaloriesKcal());
     }
 }
