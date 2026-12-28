@@ -82,7 +82,7 @@ public class RecipeService {
         List<BigDecimal> resolvedServings = new ArrayList<>();
 
         for (CreateRecipeRequest.IngredientInput ing : request.ingredients()) {
-            FoodItem food = foodItemRepository.findActiveByIdWithNutrition(ing.foodItemId())
+            FoodItem food = foodItemRepository.findVisibleByIdWithNutrition(ing.foodItemId(), userId)
                     .orElseThrow(() -> new ResourceNotFoundException("Food item not found: " + ing.foodItemId()));
             BigDecimal qty = scale(ing.servings());
             NutritionMacros m = food.getNutritionProfile().getMacros();

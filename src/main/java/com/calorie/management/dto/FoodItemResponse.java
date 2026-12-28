@@ -17,5 +17,6 @@ public record FoodItemResponse(
         BigDecimal proteinG,
         BigDecimal carbsG,
         BigDecimal fatG,
-        BigDecimal fiberG
+        BigDecimal fiberG,
+        boolean isCustom
 ) {}

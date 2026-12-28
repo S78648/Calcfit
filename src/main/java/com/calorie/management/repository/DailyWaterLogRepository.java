@@ -13,4 +13,6 @@ public interface DailyWaterLogRepository extends JpaRepository<DailyWaterLog, Lo
     List<DailyWaterLog> findByUserIdAndDateOrderByCreatedAtAscIdAsc(UUID userId, LocalDate date);
 
     Optional<DailyWaterLog> findByIdAndUserId(Long id, UUID userId);
+
+    List<DailyWaterLog> findByUserIdAndDateBetweenOrderByDateAsc(UUID userId, LocalDate fromDate, LocalDate toDate);
 }
