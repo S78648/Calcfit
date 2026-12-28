@@ -14,4 +14,6 @@ public interface UserTargetHistoryRepository extends JpaRepository<UserTargetHis
     Optional<UserTargetHistory> findFirstByUserIdAndEffectiveDateLessThanEqualOrderByEffectiveDateDesc(
             UUID userId, LocalDate date
     );
+
+    java.util.List<UserTargetHistory> findByUserIdOrderByEffectiveDateAsc(UUID userId);
 }

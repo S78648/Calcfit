@@ -62,4 +62,13 @@ public interface DailyFoodLogRepository extends JpaRepository<DailyFoodLog, Long
             ORDER BY l.date DESC
             """)
     List<LocalDate> findDistinctLoggedDatesDesc(@Param("userId") UUID userId, @Param("today") LocalDate today);
+
+    @Query("""
+            SELECT l FROM DailyFoodLog l
+            LEFT JOIN FETCH l.foodItem
+            LEFT JOIN FETCH l.recipe
+            WHERE l.user.id = :userId
+            ORDER BY l.date ASC, l.id ASC
+            """)
+    List<DailyFoodLog> findAllByUserIdWithNames(@Param("userId") UUID userId);
 }

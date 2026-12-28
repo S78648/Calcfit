@@ -2,6 +2,7 @@ package com.calorie.management.controller;
 
 import com.calorie.management.auth.service.CustomUserDetails;
 import com.calorie.management.dto.DietPlanResponse;
+import com.calorie.management.dto.GroceryListResponse;
 import com.calorie.management.dto.MealSwapOptionResponse;
 import com.calorie.management.dto.SwapDietPlanMealRequest;
 import com.calorie.management.service.DietPlanService;
@@ -39,10 +40,21 @@ public class DietPlanController {
     @PostMapping("/regenerate")
     public ResponseEntity<DietPlanResponse> regenerate(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false, defaultValue = "ALL") String dietary,
             @AuthenticationPrincipal CustomUserDetails principal
     ) {
         LocalDate targetDate = date != null ? date : LocalDate.now();
-        return ResponseEntity.ok(dietPlanService.regenerate(principal.getUser().getId(), targetDate));
+        return ResponseEntity.ok(dietPlanService.regenerate(principal.getUser().getId(), targetDate, dietary));
+    }
+
+    @GetMapping("/grocery-list")
+    public ResponseEntity<GroceryListResponse> getGroceryList(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false, defaultValue = "7") Integer days,
+            @AuthenticationPrincipal CustomUserDetails principal
+    ) {
+        LocalDate start = from != null ? from : LocalDate.now();
+        return ResponseEntity.ok(dietPlanService.getGroceryList(principal.getUser().getId(), start, days));
     }
 
     @GetMapping("/meals/{mealId}/swaps")
