@@ -1,5 +1,7 @@
 package com.calorie.management;
 
+import com.calorie.management.dto.CopyFoodLogsRequest;
+import com.calorie.management.dto.CopyFoodLogsResponse;
 import com.calorie.management.dto.CreateFoodLogRequest;
 import com.calorie.management.dto.DailyFoodLogListResponse;
 import com.calorie.management.dto.FoodItemResponse;
@@ -100,7 +102,7 @@ class FoodLogServiceTest {
         LocalDate date = LocalDate.now();
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
-        when(foodItemRepository.findActiveByIdWithNutrition(food.getId())).thenReturn(Optional.of(food));
+        when(foodItemRepository.findVisibleByIdWithNutrition(food.getId(), userId)).thenReturn(Optional.of(food));
         when(dailyFoodLogRepository.save(any(DailyFoodLog.class))).thenAnswer(inv -> {
             DailyFoodLog saved = inv.getArgument(0);
             saved.setId(99L);
@@ -285,5 +287,59 @@ class FoodLogServiceTest {
 
         assertThrows(ResourceNotFoundException.class, () -> foodLogService.delete(attackerId, 42L));
         verify(dailyFoodLogRepository, never()).delete(any());
+    }
+
+    @Test
+    void copyFiltersByMealTypeAndCopiesToTargetDate() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder().id(userId).build();
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        LocalDate today = LocalDate.now();
+
+        DailyFoodLog breakfast = DailyFoodLog.builder()
+                .id(1L).date(yesterday).mealType(MealTypeEnum.BREAKFAST).isQuickAdd(true)
+                .customName("Poha").quantity(new BigDecimal("1.00"))
+                .calories(new BigDecimal("250.00")).proteinG(new BigDecimal("6.00"))
+                .carbsG(new BigDecimal("42.00")).fatG(new BigDecimal("6.00")).fiberG(new BigDecimal("3.00"))
+                .nutritionSnapshot("{\"foodName\":\"Poha\"}")
+                .build();
+        DailyFoodLog dinner = DailyFoodLog.builder()
+                .id(2L).date(yesterday).mealType(MealTypeEnum.DINNER).isQuickAdd(true)
+                .customName("Khichdi").quantity(new BigDecimal("1.00"))
+                .calories(new BigDecimal("245.00")).proteinG(new BigDecimal("10.50"))
+                .carbsG(new BigDecimal("38.00")).fatG(new BigDecimal("5.20")).fiberG(new BigDecimal("4.80"))
+                .nutritionSnapshot("{\"foodName\":\"Khichdi\"}")
+                .build();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(dailyFoodLogRepository.findByUserIdAndDateWithDetails(userId, yesterday))
+                .thenReturn(List.of(breakfast, dinner));
+        when(dailyFoodLogRepository.save(any(DailyFoodLog.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(dailyFoodLogRepository.findByUserIdAndDateWithDetails(userId, today))
+                .thenReturn(List.of());
+
+        CopyFoodLogsResponse res = foodLogService.copy(
+                userId, new CopyFoodLogsRequest(yesterday, today, MealTypeEnum.BREAKFAST)
+        );
+
+        assertEquals(1, res.copiedCount());
+        ArgumentCaptor<DailyFoodLog> captor = ArgumentCaptor.forClass(DailyFoodLog.class);
+        verify(dailyFoodLogRepository, times(1)).save(captor.capture());
+        assertEquals(today, captor.getValue().getDate());
+        assertEquals(MealTypeEnum.BREAKFAST, captor.getValue().getMealType());
+        assertEquals("Poha", captor.getValue().getCustomName());
+    }
+
+    @Test
+    void copyRejectsSameDateAndFutureTargetDate() {
+        UUID userId = UUID.randomUUID();
+        LocalDate today = LocalDate.now();
+        LocalDate future = LocalDate.now().plusDays(3);
+
+        assertThrows(InvalidRequestException.class,
+                () -> foodLogService.copy(userId, new CopyFoodLogsRequest(today, today, null)));
+        assertThrows(InvalidRequestException.class,
+                () -> foodLogService.copy(userId, new CopyFoodLogsRequest(today, future, null)));
+        verifyNoInteractions(dailyFoodLogRepository);
     }
 }

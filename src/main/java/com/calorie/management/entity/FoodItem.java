@@ -35,6 +35,13 @@ public class FoodItem {
     )
     private NutritionProfile nutritionProfile;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(
+            name = "created_by_user_id",
+            foreignKey = @ForeignKey(name = "food_items_created_by_user_id_fkey")
+    )
+    private User createdBy;
+
     @Column(name = "deleted_at")
     private LocalDateTime deletedAt;
 }

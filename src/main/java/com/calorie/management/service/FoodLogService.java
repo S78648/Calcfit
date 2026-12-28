@@ -1,5 +1,7 @@
 package com.calorie.management.service;
 
+import com.calorie.management.dto.CopyFoodLogsRequest;
+import com.calorie.management.dto.CopyFoodLogsResponse;
 import com.calorie.management.dto.CreateFoodLogRequest;
 import com.calorie.management.dto.DailyFoodLogListResponse;
 import com.calorie.management.dto.DailyFoodLogListResponse.MacroTotals;
@@ -110,7 +112,7 @@ public class FoodLogService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
-        FoodItem food = foodItemRepository.findActiveByIdWithNutrition(request.foodItemId())
+        FoodItem food = foodItemRepository.findVisibleByIdWithNutrition(request.foodItemId(), userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Food item not found"));
 
         NutritionProfile profile = food.getNutritionProfile();
@@ -234,6 +236,59 @@ public class FoodLogService {
         ));
 
         return toResponse(dailyFoodLogRepository.save(log));
+    }
+
+    @Transactional
+    public CopyFoodLogsResponse copy(UUID userId, CopyFoodLogsRequest request) {
+        rejectFarFutureDate(request.targetDate());
+        if (request.sourceDate().equals(request.targetDate())) {
+            throw new InvalidRequestException("targetDate: cannot copy meals onto the same date");
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        List<DailyFoodLog> sourceLogs = dailyFoodLogRepository
+                .findByUserIdAndDateWithDetails(userId, request.sourceDate())
+                .stream()
+                .filter(log -> request.mealType() == null || log.getMealType() == request.mealType())
+                .toList();
+
+        int copiedCount = 0;
+        for (DailyFoodLog src : sourceLogs) {
+            FoodItem activeFood = src.getFoodItem() != null && src.getFoodItem().getDeletedAt() == null
+                    ? src.getFoodItem()
+                    : null;
+            boolean treatAsQuickAdd = Boolean.TRUE.equals(src.getIsQuickAdd())
+                    || (activeFood == null && src.getRecipe() == null);
+
+            String foodName = resolveFoodName(src);
+            NutritionProfile profile = activeFood != null ? src.getNutritionProfile() : null;
+
+            DailyFoodLog copy = DailyFoodLog.builder()
+                    .user(user)
+                    .date(request.targetDate())
+                    .mealType(src.getMealType())
+                    .isQuickAdd(treatAsQuickAdd)
+                    .customName(treatAsQuickAdd ? foodName : null)
+                    .foodItem(activeFood)
+                    .recipe(src.getRecipe())
+                    .nutritionProfile(profile)
+                    .quantity(scale(src.getQuantity()))
+                    .calories(scale(src.getCalories()))
+                    .proteinG(scale(src.getProteinG()))
+                    .carbsG(scale(src.getCarbsG()))
+                    .fatG(scale(src.getFatG()))
+                    .fiberG(scale(src.getFiberG()))
+                    .nutritionSnapshot(src.getNutritionSnapshot())
+                    .build();
+
+            dailyFoodLogRepository.save(copy);
+            copiedCount++;
+        }
+
+        DailyFoodLogListResponse targetDay = getByDate(userId, request.targetDate());
+        return new CopyFoodLogsResponse(copiedCount, targetDay);
     }
 
     @Transactional

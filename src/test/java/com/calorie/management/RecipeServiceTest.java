@@ -79,8 +79,8 @@ class RecipeServiceTest {
         FoodItem dal = food("Dal", "220.00", "12.00", "28.00", "6.00", "6.00");
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
-        when(foodItemRepository.findActiveByIdWithNutrition(rice.getId())).thenReturn(Optional.of(rice));
-        when(foodItemRepository.findActiveByIdWithNutrition(dal.getId())).thenReturn(Optional.of(dal));
+        when(foodItemRepository.findVisibleByIdWithNutrition(rice.getId(), userId)).thenReturn(Optional.of(rice));
+        when(foodItemRepository.findVisibleByIdWithNutrition(dal.getId(), userId)).thenReturn(Optional.of(dal));
         when(nutritionProfileRepository.save(any(NutritionProfile.class))).thenAnswer(inv -> inv.getArgument(0));
         when(recipeRepository.save(any(Recipe.class))).thenAnswer(inv -> {
             Recipe r = inv.getArgument(0);
